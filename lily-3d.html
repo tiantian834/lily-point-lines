@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LILY · POINT-LINES (Three.js 3D)</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    body {
+      background: #050507;
+      color: #f3f4f6;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+    }
+    .hud-top {
+      position: fixed;
+      top: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      text-align: center;
+      pointer-events: none;
+      z-index: 10;
+    }
+    .hud-top h1 {
+      font-size: 12px;
+      font-weight: 500;
+      font-style: italic;
+      letter-spacing: 3px;
+      color: rgba(255, 255, 255, 0.65);
+    }
+    .hud-top p {
+      margin-top: 4px;
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.38);
+    }
+    .hud-bottom {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 10px;
+      background: rgba(16, 16, 20, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      padding: 8px 14px;
+      border-radius: 999px;
+      backdrop-filter: blur(8px);
+      z-index: 10;
+    }
+    button {
+      background: rgba(255, 255, 255, 0.08);
+      color: #f3f4f6;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: background 0.2s ease;
+    }
+    button:hover {
+      background: rgba(235, 35, 85, 0.42);
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="hud-top">
+    <h1>LILY · POINT-LINES</h1>
+    <p>Klik kiri + geser untuk memutar 3D · Scroll untuk zoom · Klik kanan untuk geser</p>
+  </div>
+
+  <div class="hud-bottom">
+    <button id="replayBtn">Putar Ulang Mekar</button>
+    <button id="scanBtn">Garis Latar: On/Off</button>
+    <button id="resetCamBtn">Reset Kamera</button>
+  </div>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+    // PRNG deterministik agar pola titik, bintik, dan bulu kelopak konsisten
+    function mulberry32(seed) {
+      let a = seed >>> 0;
+      return function () {
+        a |= 0;
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    const rng = mulberry32(20261207);
+
+    // Scene, Camera, Renderer
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x050507);
+
+    const camera = new THREE.PerspectiveCamera(
+      42,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      100
+    );
+    const defaultCamPos = new THREE.Vector3(0.4, 0.65, 7.2);
+    camera.position.copy(defaultCamPos);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.target.set(0, -0.35, 0);
+    controls.update();
+
+    const flowerGroup = new THREE.Group();
+    scene.add(flowerGroup);
+
+    // ---------------------------------------------------------
+    // 1. KELOPAK LILY (THREE.Points + THREE.LineSegments bulu tepi)
+    // ---------------------------------------------------------
+    const petalMeta = []; // Menyimpan data tiap titik untuk animasi mekar
+    const petalPositions = [];
+    const petalColors = [];
+
+    const hairMeta = []; // Menyimpan data tiap segmen bulu (2 titik per segmen)
+    const hairPositions = [];
+    const hairColors = [];
+
+    const numPetals = 6;
+    const uSegs = 64;
+    const vSegs = 28;
+
+    for (let p = 0; p < numPetals; p++) {
+      const isInner = p % 2 === 0;
+      const phi = (p * Math.PI * 2) / numPetals + 0.25;
+      const length = isInner ? 2.45 : 2.25;
+      const maxHalfWidth = isInner ? 0.72 : 0.58;
+
+      for (let iu = 0; iu <= uSegs; iu++) {
+        const uBase = iu / uSegs; // 0 (pangkal) -> 1 (ujung lancip)
+        const widthProfile =
+          Math.pow(Math.sin(Math.PI * Math.pow(uBase, 0.74)), 0.78) *
+          (1 - 0.25 * Math.pow(uBase, 3));
+
+        for (let iv = 0; iv <= vSegs; iv++) {
+          const vBase = (iv / vSegs) * 2 - 1; // -1 .. +1
+          const absV = Math.abs(vBase);
+
+          const u = Math.min(1, Math.max(0, uBase + (rng() - 0.5) * 0.014));
+          const v = Math.min(1, Math.max(-1, vBase + (rng() - 0.5) * 0.05));
+
+          const midrib = Math.exp(-Math.pow(v * 3.1, 2));
+          const ruffle = Math.sin(u * 16 + v * 5) * 0.032 * absV;
+          const isSpot =
+            absV < 0.72 &&
+            u > 0.14 &&
+            u < 0.78 &&
+            rng() < 0.18 * (1 - absV);
+
+          // Warna khas lily: kuning kehijauan di pangkal -> merah-magenta di kelopak -> bintik gelap
+          const col = new THREE.Color();
+          if (u < 0.22) {
+            const t = u / 0.22;
+            col.setRGB(
+              THREE.MathUtils.lerp(0.84, 0.94, t),
+              THREE.MathUtils.lerp(0.90, 0.14, t),
+              THREE.MathUtils.lerp(0.22, 0.34, t)
+            );
+          } else {
+            const shade = 0.84 + midrib * 0.26 + (rng() - 0.5) * 0.22 + (isInner ? 0.04 : -0.12);
+            col.setRGB(
+              Math.min(1, Math.max(0.25, 0.94 * shade)),
+              Math.min(1, Math.max(0.02, 0.12 * shade)),
+              Math.min(1, Math.max(0.08, 0.33 * shade))
+            );
+          }
+
+          if (isSpot) {
+            col.setRGB(0.24, 0.025, 0.085);
+          }
+
+          petalMeta.push({
+            phi,
+            isInner,
+            u,
+            v,
+            length,
+            maxHalfWidth,
+            widthProfile,
+            midrib,
+            ruffle
+          });
+
+          petalPositions.push(0, 0, 0);
+          petalColors.push(col.r, col.g, col.b);
+
+          // Bulu-bulu halus di tepi dan permukaan kelopak (LineSegments)
+          if (absV > 0.86 && u > 0.05) {
+            const strands = absV > 0.95 ? 3 : 1;
+            for (let s = 0; s < strands; s++) {
+              const side = v >= 0 ? 1 : -1;
+              const hairLen = (0.12 + rng() * 0.26) * (0.65 + 0.5 * absV);
+              const spreadAngle = phi + side * 1.25 + (rng() - 0.5) * 1.1;
+              const zLift = (rng() - 0.5) * 0.14;
+
+              hairMeta.push({
+                phi,
+                isInner,
+                u,
+                v: side * Math.min(1, absV),
+                length,
+                maxHalfWidth,
+                widthProfile,
+                midrib,
+                ruffle,
+                hairLen,
+                spreadAngle,
+                zLift
+              });
+
+              hairPositions.push(0, 0, 0, 0, 0, 0);
+              const hBright = 0.72 + rng() * 0.28;
+              hairColors.push(1.0, hBright * 0.92, hBright * 0.95, 1.0, hBright * 0.92, hBright * 0.95);
+            }
+          }
+        }
+      }
+    }
+
+    const petalGeometry = new THREE.BufferGeometry();
+    petalGeometry.setAttribute("position", new THREE.Float32BufferAttribute(petalPositions, 3));
+    petalGeometry.setAttribute("color", new THREE.Float32BufferAttribute(petalColors, 3));
+
+    const petalMaterial = new THREE.PointsMaterial({
+      size: 0.055,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.94,
+      depthWrite: true
+    });
+
+    const petalPoints = new THREE.Points(petalGeometry, petalMaterial);
+    flowerGroup.add(petalPoints);
+
+    const hairGeometry = new THREE.BufferGeometry();
+    hairGeometry.setAttribute("position", new THREE.Float32BufferAttribute(hairPositions, 3));
+    hairGeometry.setAttribute("color", new THREE.Float32BufferAttribute(hairColors, 3));
+
+    const hairMaterial = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.58
+    });
+
+    const hairLines = new THREE.LineSegments(hairGeometry, hairMaterial);
+    flowerGroup.add(hairLines);
+
+    // ---------------------------------------------------------
+    // 2. TANGKAI & DAUN BERTEKSTUR TITIK HIJAU (THREE.Points)
+    // ---------------------------------------------------------
+    const stemMeta = [];
+    const stemPositions = [];
+    const stemColors = [];
+
+    const stemCount = 650;
+    for (let i = 0; i < stemCount; i++) {
+      const t = i / stemCount; // 0 (pangkal bunga) -> 1 (bawah tangkai)
+      const angle = rng() * Math.PI * 2;
+      const radius = (0.02 + rng() * 0.055) * (1 + t * 0.2);
+
+      const c = new THREE.Color();
+      const gTone = 0.42 + rng() * 0.42;
+      c.setRGB(0.11 + rng() * 0.14, gTone, 0.08 + rng() * 0.12);
+
+      stemMeta.push({ t, angle, radius });
+      stemPositions.push(0, 0, 0);
+      stemColors.push(c.r, c.g, c.b);
+    }
+
+    // Dua daun runcing bertekstur titik di sisi tangkai
+    for (let l = 0; l < 2; l++) {
+      const side = l === 0 ? -1 : 1;
+      const attachT = l === 0 ? 0.32 : 0.48;
+      for (let i = 0; i < 240; i++) {
+        const u = rng(); // 0 pangkal daun -> 1 ujung daun
+        const v = (rng() * 2 - 1) * Math.sin(Math.PI * Math.pow(u, 0.72));
+
+        const c = new THREE.Color();
+        const gTone = 0.45 + rng() * 0.38;
+        c.setRGB(0.12 + rng() * 0.12, gTone, 0.09 + rng() * 0.1);
+
+        stemMeta.push({
+          isLeaf: true,
+          side,
+          attachT,
+          u,
+          v
+        });
+        stemPositions.push(0, 0, 0);
+        stemColors.push(c.r, c.g, c.b);
+      }
+    }
+
+    const stemGeometry = new THREE.BufferGeometry();
+    stemGeometry.setAttribute("position", new THREE.Float32BufferAttribute(stemPositions, 3));
+    stemGeometry.setAttribute("color", new THREE.Float32BufferAttribute(stemColors, 3));
+
+    const stemMaterial = new THREE.PointsMaterial({
+      size: 0.048,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.92
+    });
+
+    const stemPoints = new THREE.Points(stemGeometry, stemMaterial);
+    flowerGroup.add(stemPoints);
+
+    // ---------------------------------------------------------
+    // 3. BENANG SARI & PUTIK (Lines + Points)
+    // ---------------------------------------------------------
+    const stamenGroup = new THREE.Group();
+    flowerGroup.add(stamenGroup);
+
+    const filamentMat = new THREE.LineBasicMaterial({ color: 0xdce33b });
+    const antherMat = new THREE.MeshBasicMaterial({ color: 0xe06019 });
+    const antherGeo = new THREE.SphereGeometry(0.065, 10, 8);
+    antherGeo.scale(1.5, 0.65, 0.75);
+
+    const stamenItems = [];
+    for (let s = 0; s < 6; s++) {
+      const phi = (s * Math.PI * 2) / 6 + 0.78;
+      const len = 1.25 + (s % 2) * 0.16;
+      const segs = 14;
+      const pts = [];
+      for (let k = 0; k <= segs; k++) pts.push(new THREE.Vector3());
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const line = new THREE.Line(geo, filamentMat);
+      const anther = new THREE.Mesh(antherGeo, antherMat);
+      stamenGroup.add(line);
+      stamenGroup.add(anther);
+      stamenItems.push({ phi, len, segs, geo, anther });
+    }
+
+    // Putik tengah hijau-kuning
+    const pistilPts = [new THREE.Vector3(), new THREE.Vector3()];
+    const pistilGeo = new THREE.BufferGeometry().setFromPoints(pistilPts);
+    const pistilLine = new THREE.Line(
+      pistilGeo,
+      new THREE.LineBasicMaterial({ color: 0xb7dc38 })
+    );
+    const stigmaMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.07, 12, 10),
+      new THREE.MeshBasicMaterial({ color: 0x7cb342 })
+    );
+    stamenGroup.add(pistilLine);
+    stamenGroup.add(stigmaMesh);
+
+    // ---------------------------------------------------------
+    // 4. GARIS HORIZONTAL LATAR (THREE.LineSegments)
+    // ---------------------------------------------------------
+    const scanLineCount = 92;
+    const scanPositions = new Float32Array(scanLineCount * 2 * 3);
+    const scanGeometry = new THREE.BufferGeometry();
+    scanGeometry.setAttribute("position", new THREE.BufferAttribute(scanPositions, 3));
+
+    const scanMaterial = new THREE.LineBasicMaterial({
+      color: 0xd8dee9,
+      transparent: true,
+      opacity: 0.15
+    });
+
+    const scanLines = new THREE.LineSegments(scanGeometry, scanMaterial);
+    scanLines.position.z = -1.65;
+    scene.add(scanLines);
+
+    // ---------------------------------------------------------
+    // FUNGSI EVALUASI POSISI 3D KELOPAK & ANIMASI MEKAR
+    // ---------------------------------------------------------
+    function evalPetalPoint(m, openEase, outVec) {
+      // Sudut bukaan dari kuncup ke mekar melengkung ke luar & sedikit mundur
+      const spreadAngle = 0.24 + 0.94 * openEase;
+      const radial = m.u * m.length * (0.42 + 0.58 * openEase);
+      const recurve = Math.pow(m.u, 2.25) * 0.78 * openEase;
+
+      const forward = Math.sin(spreadAngle) * radial;
+      const up = Math.cos(spreadAngle) * radial - recurve + m.midrib * 0.09 - m.ruffle;
+      const lateral = m.v * m.maxHalfWidth * m.widthProfile;
+
+      const cosP = Math.cos(m.phi);
+      const sinP = Math.sin(m.phi);
+
+      const x = forward * cosP - lateral * sinP;
+      const z = forward * sinP + lateral * cosP;
+      const y = up + (m.isInner ? 0.1 : -0.08);
+
+      outVec.set(x, y, z);
+    }
+
+    let animStart = performance.now();
+
+    function updateFlower(bloomProgress) {
+      const openEase = 1 - Math.pow(1 - bloomProgress, 3);
+      const maxUVis = 0.22 + 0.78 * openEase;
+
+      // Update titik kelopak
+      const pPos = petalGeometry.attributes.position.array;
+      const tmp = new THREE.Vector3();
+      const hidden = new THREE.Vector3(0, -999, 0);
+
+      for (let i = 0; i < petalMeta.length; i++) {
+        const m = petalMeta[i];
+        if (m.u > maxUVis) {
+          pPos[i * 3] = hidden.x;
+          pPos[i * 3 + 1] = hidden.y;
+          pPos[i * 3 + 2] = hidden.z;
+          continue;
+        }
+        evalPetalPoint(m, openEase, tmp);
+        pPos[i * 3] = tmp.x;
+        pPos[i * 3 + 1] = tmp.y;
+        pPos[i * 3 + 2] = tmp.z;
+      }
+      petalGeometry.attributes.position.needsUpdate = true;
+
+      // Update bulu-bulu tepi kelopak
+      const hPos = hairGeometry.attributes.position.array;
+      const tipVec = new THREE.Vector3();
+
+      for (let i = 0; i < hairMeta.length; i++) {
+        const h = hairMeta[i];
+        const baseIdx = i * 6;
+        if (h.u > maxUVis || openEase < 0.15) {
+          for (let k = 0; k < 6; k++) hPos[baseIdx + k] = 0;
+          continue;
+        }
+        evalPetalPoint(h, openEase, tmp);
+        const hScale = h.hairLen * Math.min(1, (openEase - 0.15) / 0.85);
+        tipVec.set(
+          tmp.x + Math.cos(h.spreadAngle) * hScale,
+          tmp.y + Math.sin(h.spreadAngle) * hScale * 0.45,
+          tmp.z + Math.sin(h.spreadAngle) * hScale * 0.75 + h.zLift
+        );
+
+        hPos[baseIdx] = tmp.x;
+        hPos[baseIdx + 1] = tmp.y;
+        hPos[baseIdx + 2] = tmp.z;
+        hPos[baseIdx + 3] = tipVec.x;
+        hPos[baseIdx + 4] = tipVec.y;
+        hPos[baseIdx + 5] = tipVec.z;
+      }
+      hairGeometry.attributes.position.needsUpdate = true;
+
+      // Update tangkai & daun titik hijau
+      const sPos = stemGeometry.attributes.position.array;
+      const stemReach = Math.min(1, bloomProgress * 1.25);
+      const stemHeight = 3.45 * stemReach;
+
+      for (let i = 0; i < stemMeta.length; i++) {
+        const item = stemMeta[i];
+        if (!item.isLeaf) {
+          if (item.t > stemReach) {
+            sPos[i * 3] = 0;
+            sPos[i * 3 + 1] = -999;
+            sPos[i * 3 + 2] = 0;
+            continue;
+          }
+          const y = -0.05 - item.t * stemHeight;
+          const swayX = Math.sin(item.t * 2.5) * 0.16;
+          const x = swayX + Math.cos(item.angle) * item.radius;
+          const z = Math.sin(item.angle) * item.radius;
+          sPos[i * 3] = x;
+          sPos[i * 3 + 1] = y;
+          sPos[i * 3 + 2] = z;
+        } else {
+          if (bloomProgress < item.attachT) {
+            sPos[i * 3] = 0;
+            sPos[i * 3 + 1] = -999;
+            sPos[i * 3 + 2] = 0;
+            continue;
+          }
+          const grow = Math.min(1, (bloomProgress - item.attachT) / 0.45);
+          const baseY = -0.05 - item.attachT * 3.45;
+          const baseX = Math.sin(item.attachT * 2.5) * 0.16;
+          const span = item.u * 1.15 * grow;
+
+          sPos[i * 3] = baseX + item.side * span * 0.85;
+          sPos[i * 3 + 1] = baseY + span * 0.35 + item.v * 0.14;
+          sPos[i * 3 + 2] = item.v * 0.16;
+        }
+      }
+      stemGeometry.attributes.position.needsUpdate = true;
+
+      // Update benang sari & putik
+      const stProg = Math.min(1, Math.max(0, (bloomProgress - 0.22) / 0.78));
+      stamenGroup.visible = stProg > 0;
+
+      for (const st of stamenItems) {
+        const posArr = st.geo.attributes.position.array;
+        const curLen = st.len * stProg;
+        for (let k = 0; k <= st.segs; k++) {
+          const t = k / st.segs;
+          const r = t * curLen;
+          const lift = Math.sin(t * Math.PI * 0.72) * 0.55 * stProg + t * 0.35 * stProg;
+          posArr[k * 3] = Math.cos(st.phi) * r;
+          posArr[k * 3 + 1] = lift;
+          posArr[k * 3 + 2] = Math.sin(st.phi) * r;
+        }
+        st.geo.attributes.position.needsUpdate = true;
+
+        const tipR = curLen;
+        const tipLift = Math.sin(0.72 * Math.PI) * 0.55 * stProg + 0.35 * stProg;
+        st.anther.position.set(
+          Math.cos(st.phi) * tipR,
+          tipLift,
+          Math.sin(st.phi) * tipR
+        );
+        st.anther.rotation.y = -st.phi;
+        st.anther.rotation.z = 0.35;
+        st.anther.scale.setScalar(0.4 + 0.6 * stProg);
+      }
+
+      const pArr = pistilGeo.attributes.position.array;
+      pArr[0] = 0;
+      pArr[1] = 0.05;
+      pArr[2] = 0;
+      pArr[3] = -0.08 * stProg;
+      pArr[4] = 0.92 * stProg;
+      pArr[5] = 0.06 * stProg;
+      pistilGeo.attributes.position.needsUpdate = true;
+      stigmaMesh.position.set(-0.08 * stProg, 0.92 * stProg, 0.06 * stProg);
+      stigmaMesh.scale.setScalar(0.3 + 0.7 * stProg);
+
+      // Update garis horizontal latar
+      const scArr = scanGeometry.attributes.position.array;
+      const topY = 2.2;
+      const botY = -3.7;
+      for (let i = 0; i < scanLineCount; i++) {
+        const frac = i / (scanLineCount - 1);
+        const y = THREE.MathUtils.lerp(topY, botY, frac);
+        // Lebih lebar di area mahkota bunga, lebih sempit di area tangkai
+        const crownFactor = Math.exp(-Math.pow((y - 0.15) / 1.35, 2));
+        const halfW = 0.55 + crownFactor * 1.45;
+        const idx = i * 6;
+        scArr[idx] = -halfW;
+        scArr[idx + 1] = y;
+        scArr[idx + 2] = 0;
+        scArr[idx + 3] = halfW;
+        scArr[idx + 4] = y;
+        scArr[idx + 5] = 0;
+      }
+      scanGeometry.attributes.position.needsUpdate = true;
+    }
+
+    // Kemiringan awal bunga menghadap kamera seperti referensi
+    flowerGroup.rotation.set(0.58, -0.25, 0.06);
+
+    // Kontrol tombol UI
+    document.getElementById("replayBtn").addEventListener("click", () => {
+      animStart = performance.now();
+    });
+
+    document.getElementById("scanBtn").addEventListener("click", () => {
+      scanLines.visible = !scanLines.visible;
+    });
+
+    document.getElementById("resetCamBtn").addEventListener("click", () => {
+      camera.position.copy(defaultCamPos);
+      controls.target.set(0, -0.35, 0);
+      controls.update();
+    });
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    function animate(now) {
+      requestAnimationFrame(animate);
+      const elapsed = (now - animStart) / 1000;
+      const bloom = Math.min(1, elapsed / 2.6);
+      updateFlower(bloom);
+
+      // Goyangan mikro sangat halus tanpa mengganggu kontrol mouse OrbitControls
+      flowerGroup.rotation.z = 0.06 + Math.sin(elapsed * 1.4) * 0.015;
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
